@@ -1,6 +1,8 @@
 module.exports = {
     mode: 'development',
-    target: 'node',
+    // Renderer is now a sandboxed browser context (contextIsolation:true,
+    // nodeIntegration:false) — it must NOT be bundled for the Node target.
+    target: 'web',
     entry: [
       './view-fixed.js'
     ],

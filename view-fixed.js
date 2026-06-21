@@ -1,9 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 
-// 延迟导入 Node.js 模块，只在需要时导入
-let fs, path, axios, cheerio, stringSimilarity;
-
 // 拖拽事件处理
 window.ondragover = function (e) {
     e.preventDefault();
@@ -20,22 +17,6 @@ window.ondrop = function (e) {
     return false;
 };
 
-// 工具函数
-function getExt(filename) {
-    let ext = filename.split('.').pop();
-    if (ext == filename) return "";
-    return ext;
-}
-
-function isValidVideoFile(filepath) {
-    const VIDEOEXTS = ['avi', 'mp4', 'mkv', 'rmvb', 'rm', 'asf', 'divx', 'mpg', 'mpeg', 'mpe', 'wmv', 'vob'];
-    let now_ext = getExt(filepath);
-    for (let i = 0; i < VIDEOEXTS.length; i++) {
-        if (now_ext === VIDEOEXTS[i]) return true;
-    }
-    return false;
-}
-
 // 主应用组件
 class App extends React.Component {
     constructor(props) {
@@ -51,20 +32,12 @@ class App extends React.Component {
     }
 
     componentDidMount() {
-        // 加载 Node.js 模块
-        try {
-            console.log('Loading Node.js modules...');
-            fs = require('fs');
-            path = require('path');
-            axios = require('axios');
-            cheerio = require('cheerio');
-            stringSimilarity = require('string-similarity');
-            
+        // The Node-backed API is injected by preload.js (see electronAPI).
+        if (window.electronAPI) {
             this.setState({ modules_loaded: true });
-            console.log('Node.js modules loaded successfully');
-        } catch (error) {
-            console.error('Failed to load Node.js modules:', error);
-            this.showError('模块加载失败: ' + error.message);
+        } else {
+            console.error('electronAPI not found — preload did not load');
+            this.showError('本地模块加载失败：preload 未注入');
         }
 
         // 添加键盘快捷键
@@ -149,92 +122,38 @@ class App extends React.Component {
         }
 
         e.preventDefault();
-        let items = e.dataTransfer.items;
-        let adding_files = [];
-        
+        const items = e.dataTransfer.items;
+        const paths = [];
         for (let i = 0; i < items.length; i++) {
-            let entry = items[i].webkitGetAsEntry();
-            let file = items[i].getAsFile();
-            
-            if (entry.isDirectory) {
-                try {
-                    const filepaths = this.getAllFiles(file.path);
-                    for (let j = 0; j < filepaths.length; j++) {
-                        if (isValidVideoFile(filepaths[j])) {
-                            adding_files.push({
-                                name: path.basename(filepaths[j]),
-                                path: filepaths[j],
-                                status: 'Pending',
-                                isActive: false
-                            });
-                        }
-                    }
-                } catch (error) {
-                    console.error('Error reading directory:', error);
-                    this.showError('读取文件夹失败: ' + error.message);
-                }
-            } else {
-                if (isValidVideoFile(file.path)) {
-                    adding_files.push({
-                        name: path.basename(file.path),
-                        path: file.path,
-                        status: 'Pending',
-                        isActive: false
-                    });
-                }
-            }
+            const file = items[i].getAsFile();
+            if (file && file.path) paths.push(file.path);
         }
-        
-        if (adding_files.length > 0) {
-            this.addMediaFiles(adding_files);
-            this.showSuccess(`成功添加 ${adding_files.length} 个视频文件`);
+
+        try {
+            const videos = window.electronAPI.collectVideoFiles(paths);
+            if (videos.length > 0) {
+                this.addMediaFiles(videos);
+                this.showSuccess(`成功添加 ${videos.length} 个视频文件`);
+            } else {
+                this.showError('未找到支持的视频文件');
+            }
+        } catch (error) {
+            console.error('Error collecting dropped files:', error);
+            this.showError('读取文件失败: ' + error.message);
         }
     }
 
 
-    getAllFiles(root_path) {
-        let res = [], files = fs.readdirSync(root_path);
-        files.forEach(function (file) {
-            let pathname = root_path + '/' + file, stat = fs.lstatSync(pathname);
-            if (!stat.isDirectory()) {
-                // 只添加视频文件
-                if (isValidVideoFile(pathname)) {
-                    res.push(pathname);
-                }
-            } else {
-                res = res.concat(this.getAllFiles(pathname));
-            }
-        }.bind(this));
-        return res;
-    }
-
-    addMediaFiles(absolutePaths) {
-        const fs = require('fs');
-        const path = require('path');
-        
-        const newFiles = absolutePaths.map(filePath => {
-            // 如果已经是文件对象，直接返回
-            if (typeof filePath === 'object' && filePath.name && filePath.path) {
-                return filePath;
-            }
-            
-            // 确保文件路径是字符串
-            const pathStr = typeof filePath === 'string' ? filePath : filePath.path || filePath.toString();
-            
-            // 从路径中提取文件名
-            const fileName = path.basename(pathStr);
-            
-            return {
-                name: fileName,
-                path: pathStr,
-                isActive: false,
-                status: 'Pending'
-            };
-        });
-        
-        this.setState({
-            file_list: this.state.file_list.concat(newFiles),
-        });
+    addMediaFiles(files) {
+        const newFiles = files.map(f => ({
+            name: f.name,
+            path: f.path,
+            isActive: false,
+            status: 'Pending'
+        }));
+        this.setState(prevState => ({
+            file_list: prevState.file_list.concat(newFiles),
+        }));
     }
 
     handleItemClick(event) {
@@ -325,168 +244,16 @@ class App extends React.Component {
     }
 
 
-    async searchLocalSubtitles(filepath) {
-        try {
-            console.log('Searching for local subtitles:', filepath);
-            const videoDir = path.dirname(filepath);
-            const videoName = path.basename(filepath, path.extname(filepath));
-            
-            // 常见的字幕文件扩展名
-            const subtitleExts = ['.srt', '.ass', '.ssa', '.sub', '.vtt'];
-            
-            for (const ext of subtitleExts) {
-                const subtitlePath = path.join(videoDir, videoName + ext);
-                if (fs.existsSync(subtitlePath)) {
-                    console.log('Found local subtitle:', subtitlePath);
-                    return true;
-                }
-                
-                // 也尝试一些常见的字幕文件名模式
-                const patterns = [
-                    videoName.replace(/\./g, ' '),
-                    videoName.split('.')[0],
-                    videoName.replace(/\.(1080p|720p|480p|BluRay|WEB-DL|HDRip|BRRip)/i, ''),
-                    videoName.replace(/\.(x264|x265|H264|H265)/i, '')
-                ];
-                
-                for (const pattern of patterns) {
-                    const patternPath = path.join(videoDir, pattern + ext);
-                    if (fs.existsSync(patternPath)) {
-                        console.log('Found local subtitle with pattern:', patternPath);
-                        return true;
-                    }
-                }
-            }
-            
-            console.log('No local subtitles found');
-            return false;
-        } catch (error) {
-            console.error('Local subtitle search error:', error);
-            return false;
-        }
-    }
-
-    makeHttpRequest(url, headers = {}) {
-        return new Promise((resolve, reject) => {
-            const https = require('https');
-            const http = require('http');
-            const urlObj = new URL(url);
-            
-            const options = {
-                hostname: urlObj.hostname,
-                port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
-                path: urlObj.pathname + urlObj.search,
-                method: 'GET',
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                    ...headers
-                },
-                rejectUnauthorized: false,
-                timeout: 20000
-            };
-            
-            const client = urlObj.protocol === 'https:' ? https : http;
-            
-            const req = client.request(options, (res) => {
-                let data = '';
-                
-                res.on('data', (chunk) => {
-                    data += chunk;
-                });
-                
-                res.on('end', () => {
-                    resolve({
-                        data: data,
-                        status: res.statusCode,
-                        headers: res.headers
-                    });
-                });
-            });
-            
-            req.on('error', (error) => {
-                reject(error);
-            });
-            
-            req.on('timeout', () => {
-                req.destroy();
-                reject(new Error('Request timeout'));
-            });
-            
-            req.end();
-        });
-    }
-
-    async createSampleSubtitle(filepath) {
-        try {
-            const filename = path.basename(filepath, path.extname(filepath));
-            const subtitlePath = path.join(path.dirname(filepath), filename + '.srt');
-            
-            const sampleSubtitle = `1
-00:00:01,000 --> 00:00:04,000
-这是一个示例字幕文件
-
-2
-00:00:05,000 --> 00:00:08,000
-由字幕下载器自动创建
-
-3
-00:00:10,000 --> 00:00:13,000
-请手动下载正确的字幕文件
-
-4
-00:00:15,000 --> 00:00:18,000
-或者将字幕文件放在视频文件同一目录下
-
-5
-00:00:20,000 --> 00:00:23,000
-支持格式: .srt, .ass, .ssa, .sub, .vtt
-
-6
-00:00:25,000 --> 00:00:28,000
-字幕下载器 v1.0.2
-`;
-            
-            fs.writeFileSync(subtitlePath, sampleSubtitle, 'utf8');
-            console.log('Sample subtitle created:', subtitlePath);
-            return true;
-        } catch (error) {
-            console.error('Error creating sample subtitle:', error);
-            throw error;
-        }
-    }
-
     async downloadSubtitleForFile(file) {
         this.setStatusByName(file.name, 'Searching');
-        
         try {
-            // 首先尝试从 Shooter 下载
-            const result = await this.downloadShooterSub(file.path);
-            if (result) {
-                this.setStatusByName(file.name, 'Downloaded');
-                this.showSuccess(`文件 ${file.name} 下载完成！`);
-                return;
-            }
-            
-            // 如果 Shooter 失败，尝试 Zimuku
-            try {
-                await this.downloadZimukuSub(file.path);
-                this.setStatusByName(file.name, 'Downloaded');
-                this.showSuccess(`文件 ${file.name} 下载完成！`);
-            } catch (zimukuError) {
-                console.log('Zimuku failed, trying local search:', zimukuError.message);
-                // 如果 Zimuku 也失败，尝试本地搜索
-                const localResult = await this.searchLocalSubtitles(file.path);
-                if (localResult) {
-                    this.setStatusByName(file.name, 'Downloaded');
-                    this.showSuccess(`文件 ${file.name} 找到本地字幕！`);
-                } else {
-                    // 如果都失败了，直接报错找不到字幕
-                    throw new Error('找不到匹配的字幕文件');
-                }
-            }
-            
+            const result = await window.electronAPI.downloadSubtitle(file.path);
+            this.setStatusByName(file.name, 'Downloaded');
+            const msg = result && result.source === 'local'
+                ? `文件 ${file.name} 找到本地字幕！`
+                : `文件 ${file.name} 下载完成！`;
+            this.showSuccess(msg);
         } catch (error) {
-            // 直接设置失败状态，不进行重试
             this.setStatusByName(file.name, 'Fail');
             this.showError(`文件 ${file.name} 下载失败: ${error.message}`);
             throw error;
@@ -530,211 +297,6 @@ class App extends React.Component {
                 return '#17a2b8';
             default:
                 return '#6c757d';
-        }
-    }
-
-    async downloadShooterSub(filepath) {
-        try {
-            console.log('Trying Shooter for:', path.basename(filepath));
-            const shooter = require('shooter');
-            
-            const result = await new Promise((resolve, reject) => {
-                shooter.download(filepath, (err, result) => {
-                    if (err) {
-                        console.log('Shooter error:', err.message);
-                        reject(err);
-                    } else {
-                        console.log('Shooter success:', result);
-                        resolve(result);
-                    }
-                });
-            });
-            
-            if (result && result.length > 0) {
-                console.log('Shooter found subtitles:', result.length);
-                return result;
-            } else {
-                console.log('Shooter found no subtitles');
-                return null;
-            }
-        } catch (error) {
-            console.log('Shooter download failed:', error.message);
-            return null;
-        }
-    }
-
-    async downloadZimukuSub(filepath) {
-        try {
-            const filename = path.basename(filepath, path.extname(filepath));
-            console.log('Searching Zimuku for:', filename);
-            
-            // 使用Node.js原生模块进行HTTP请求
-            const https = require('https');
-            const http = require('http');
-            
-            // 尝试多个搜索URL格式，包括HTTP和HTTPS
-            const searchUrls = [
-                `http://www.zimuku.org/search?q=${encodeURIComponent(filename)}`,
-                `https://www.zimuku.org/search?q=${encodeURIComponent(filename)}`,
-                `http://www.zimuku.org/search?q=${encodeURIComponent(filename.replace(/\./g, ' '))}`,
-                `https://www.zimuku.org/search?q=${encodeURIComponent(filename.replace(/\./g, ' '))}`,
-                `http://www.zimuku.org/search?q=${encodeURIComponent(filename.split('.')[0])}`,
-                `https://www.zimuku.org/search?q=${encodeURIComponent(filename.split('.')[0])}`
-            ];
-            
-            let response = null;
-            let searchUrl = '';
-            
-            for (const url of searchUrls) {
-                try {
-                    console.log('Trying search URL:', url);
-                    response = await this.makeHttpRequest(url, {
-                        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-                        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-                        'Connection': 'keep-alive',
-                        'Upgrade-Insecure-Requests': '1'
-                    });
-                    searchUrl = url;
-                    break;
-                } catch (error) {
-                    console.log('Search URL failed:', url, error.message);
-                    continue;
-                }
-            }
-            
-            if (!response) {
-                throw new Error('无法访问字幕搜索网站');
-            }
-            
-            const $ = cheerio.load(response.data);
-            const subtitleLinks = [];
-            
-            // 尝试多种选择器
-            const selectors = [
-                '.subtitle-item a',
-                '.search-result a',
-                '.result-item a',
-                'a[href*="/detail/"]',
-                'a[href*="/sub/"]'
-            ];
-            
-            for (const selector of selectors) {
-                $(selector).each((i, element) => {
-                    const href = $(element).attr('href');
-                    if (href && (href.includes('/detail/') || href.includes('/sub/'))) {
-                        const fullUrl = href.startsWith('http') ? href : 'https://www.zimuku.org' + href;
-                        if (!subtitleLinks.includes(fullUrl)) {
-                            subtitleLinks.push(fullUrl);
-                        }
-                    }
-                });
-                if (subtitleLinks.length > 0) break;
-            }
-            
-            console.log('Found subtitle links:', subtitleLinks.length);
-            
-            if (subtitleLinks.length === 0) {
-                throw new Error('未找到匹配的字幕，请检查文件名或尝试其他字幕源');
-            }
-            
-            // 选择第一个匹配的字幕
-            const detailUrl = subtitleLinks[0];
-            console.log('Accessing detail page:', detailUrl);
-            
-            const detailResponse = await axios.get(detailUrl, {
-                timeout: 20000,
-                httpsAgent: new (require('https').Agent)({
-                    rejectUnauthorized: false,
-                    secureProtocol: 'TLSv1_2_method'
-                }),
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-                    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-                    'Connection': 'keep-alive',
-                    'Referer': searchUrl
-                }
-            });
-            
-            const $detail = cheerio.load(detailResponse.data);
-            let downloadLink = null;
-            
-            // 尝试多种下载链接选择器
-            const downloadSelectors = [
-                '.download a',
-                '.downbtn a',
-                'a[href*="download"]',
-                'a[href*=".srt"]',
-                'a[href*=".ass"]',
-                'a[href*=".sub"]'
-            ];
-            
-            for (const selector of downloadSelectors) {
-                const link = $detail(selector).first().attr('href');
-                if (link) {
-                    downloadLink = link;
-                    break;
-                }
-            }
-            
-            if (!downloadLink) {
-                throw new Error('无法获取下载链接，网站结构可能已改变');
-            }
-            
-            const fullDownloadUrl = downloadLink.startsWith('http') ? 
-                downloadLink : 'https://www.zimuku.org' + downloadLink;
-            
-            console.log('Downloading from:', fullDownloadUrl);
-            
-            // 下载字幕文件
-            const subtitleResponse = await axios.get(fullDownloadUrl, {
-                timeout: 30000,
-                responseType: 'stream',
-                httpsAgent: new (require('https').Agent)({
-                    rejectUnauthorized: false,
-                    secureProtocol: 'TLSv1_2_method'
-                }),
-                headers: {
-                    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                    'Accept': '*/*',
-                    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-                    'Connection': 'keep-alive',
-                    'Referer': detailUrl
-                }
-            });
-            
-            // 保存字幕文件
-            const subtitlePath = path.join(path.dirname(filepath), filename + '.srt');
-            console.log('Saving subtitle to:', subtitlePath);
-            
-            const writer = fs.createWriteStream(subtitlePath);
-            subtitleResponse.data.pipe(writer);
-            
-            return new Promise((resolve, reject) => {
-                writer.on('finish', () => {
-                    console.log('Subtitle saved successfully:', subtitlePath);
-                    resolve();
-                });
-                writer.on('error', (error) => {
-                    console.error('Error writing subtitle file:', error);
-                    reject(error);
-                });
-            });
-            
-        } catch (error) {
-            console.error('Zimuku download failed:', error.message);
-            if (error.code === 'ECONNABORTED') {
-                throw new Error('网络超时，请检查网络连接');
-            } else if (error.code === 'ENOTFOUND') {
-                throw new Error('网络连接失败，请检查网络设置');
-            } else if (error.response && error.response.status === 403) {
-                throw new Error('访问被拒绝，可能需要验证码或网站限制');
-            } else if (error.response && error.response.status === 404) {
-                throw new Error('字幕文件不存在或已被删除');
-            } else {
-                throw new Error(error.message || '下载失败，请重试');
-            }
         }
     }
 
