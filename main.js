@@ -9,10 +9,6 @@ const Menu = electron.Menu
 const path = require('path')
 const url = require('url')
 
-// 仅保留必要的SSL相关开关，移除不安全的选项
-app.commandLine.appendSwitch('--ignore-certificate-errors')
-app.commandLine.appendSwitch('--ignore-ssl-errors')
-
 // 添加安全相关的配置
 app.commandLine.appendSwitch('--disable-background-timer-throttling')
 app.commandLine.appendSwitch('--disable-backgrounding-occluded-windows')
